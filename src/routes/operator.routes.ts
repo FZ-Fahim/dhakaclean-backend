@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { authenticate, requireRole } from "../middleware/auth";
-import { CollectionRequest } from "../models/CollectionRequest";
+import { CollectionRequest, IRequestWasteItem } from "../models/CollectionRequest";
 import { RecyclingCenter } from "../models/RecyclingCenter";
 import { createNotification } from "../utils/notify";
 
@@ -399,7 +399,9 @@ router.patch(
         return;
       }
 
-      const allProcessed = doc.items.every((i) => i.processingStatus === "PROCESSED");
+      const allProcessed = doc.items.every(
+        (i: IRequestWasteItem) => i.processingStatus === "PROCESSED"
+      );
       if (!allProcessed) {
         res.status(400).json({
           success: false,
