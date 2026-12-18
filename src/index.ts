@@ -8,6 +8,7 @@ import publicRoutes from "./routes/public.routes";
 import uploadRoutes from "./routes/upload.routes";
 import notificationRoutes from "./routes/notification.routes";
 import adminRoutes from "./routes/admin.routes";
+import customerRoutes from "./routes/customer.routes";
 
 dotenv.config();
 
@@ -37,6 +38,7 @@ app.use("/api/public", publicRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/customer", customerRoutes);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
