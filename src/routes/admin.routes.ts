@@ -7,6 +7,7 @@ import { ServiceArea } from "../models/ServiceArea";
 import { RecyclingCenter } from "../models/RecyclingCenter";
 import { CollectionRequest } from "../models/CollectionRequest";
 import { PaymentTransaction } from "../models/PaymentTransaction";
+import { createNotification } from "../utils/notify";
 
 const router = Router();
 
@@ -418,5 +419,187 @@ router.post("/centers", async (req: Request, res: Response) => {
   const center = await RecyclingCenter.create(req.body);
   res.status(201).json({ success: true, data: center });
 });
+
+// ==================== COLLECTION REQUESTS MANAGEMENT ====================
+router.get("/requests", async (req: Request, res: Response) => {
+  try {
+    const {
+      search = "",
+      status = "ALL",
+      paymentStatus = "ALL",
+      sort = "newest",
+      page = "1",
+      limit = "10",
+    } = req.query as Record<string, string>;
+
+    const query: Record<string, unknown> = {};
+    if (search.trim()) {
+      const rx = { $regex: search.trim(), $options: "i" };
+      query.$or = [{ requestNumber: rx }, { customerName: rx }, { areaName: rx }];
+    }
+    if (status && status !== "ALL") query.status = status;
+    if (paymentStatus && paymentStatus !== "ALL") query.paymentStatus = paymentStatus;
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+    const sortOrder = sort === "oldest" ? 1 : -1;
+
+    const [requests, total] = await Promise.all([
+      CollectionRequest.find(query)
+        .sort({ createdAt: sortOrder })
+        .skip((pageNum - 1) * limitNum)
+        .limit(limitNum),
+      CollectionRequest.countDocuments(query),
+    ]);
+
+    res.json({
+      success: true,
+      data: requests,
+      pagination: {
+        total,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(total / limitNum),
+      },
+    });
+  } catch (error) {
+    console.error("Admin list requests error:", error);
+    res.status(500).json({ success: false, message: "Failed to load requests" });
+  }
+});
+
+router.patch(
+  "/requests/:id/approve",
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { operatorId } = req.body;
+      if (!operatorId) {
+        res.status(400).json({ success: false, message: "Please select an operator." });
+        return;
+      }
+
+      const requestDoc = await CollectionRequest.findById(req.params.id);
+      if (!requestDoc) {
+        res.status(404).json({ success: false, message: "Request not found." });
+        return;
+      }
+
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(requestDoc.status)) {
+        res.status(400).json({
+          success: false,
+          message: "Cannot assign or reassign operator after collection starts.",
+        });
+        return;
+      }
+
+      const db = mongoose.connection.db!;
+      const operator = await db.collection("user").findOne({
+        _id: new mongoose.Types.ObjectId(operatorId),
+        role: "operator",
+        isActive: { $ne: false },
+      });
+
+      if (!operator) {
+        res.status(404).json({
+          success: false,
+          message: "Active operator not found.",
+        });
+        return;
+      }
+
+      const isReassign = Boolean(requestDoc.operatorId);
+      requestDoc.operatorId = operator._id.toString();
+      requestDoc.operatorName = operator.name;
+      requestDoc.operatorPhone = operator.phone || "";
+      if (requestDoc.status === "REQUESTED") {
+        requestDoc.status = "APPROVED";
+      }
+      requestDoc.statusHistory.push({
+        status: requestDoc.status,
+        note: isReassign
+          ? `Reassigned to operator ${operator.name}`
+          : `Approved and assigned to operator ${operator.name}`,
+        updatedBy: req.user!.name,
+        timestamp: new Date(),
+      });
+      await requestDoc.save();
+
+      await Promise.all([
+        createNotification({
+          userId: requestDoc.customerId,
+          title: isReassign ? "Operator Updated" : "Pickup Request Approved",
+          message: `Request ${requestDoc.requestNumber} is assigned to operator ${operator.name}.`,
+          type: "REQUEST_APPROVED",
+          link: `/dashboard/requests/${requestDoc._id}`,
+        }),
+        createNotification({
+          userId: operator._id.toString(),
+          title: "New Pickup Assigned",
+          message: `You have been assigned request ${requestDoc.requestNumber} in ${requestDoc.areaName}.`,
+          type: "REQUEST_APPROVED",
+          link: `/operator/requests/${requestDoc._id}`,
+        }),
+      ]);
+
+      res.json({ success: true, data: requestDoc });
+    } catch (error) {
+      console.error("Approve request error:", error);
+      res.status(500).json({ success: false, message: "Failed to approve request" });
+    }
+  }
+);
+
+router.patch(
+  "/requests/:id/reject",
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { rejectionReason } = req.body;
+      if (!rejectionReason || !String(rejectionReason).trim()) {
+        res.status(400).json({
+          success: false,
+          message: "Rejection reason is required.",
+        });
+        return;
+      }
+
+      const requestDoc = await CollectionRequest.findById(req.params.id);
+      if (!requestDoc) {
+        res.status(404).json({ success: false, message: "Request not found." });
+        return;
+      }
+
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(requestDoc.status)) {
+        res.status(400).json({
+          success: false,
+          message: "Cannot reject a request after collection has started.",
+        });
+        return;
+      }
+
+      requestDoc.status = "REJECTED";
+      requestDoc.rejectionReason = String(rejectionReason).trim();
+      requestDoc.statusHistory.push({
+        status: "REJECTED",
+        note: `Rejected: ${requestDoc.rejectionReason}`,
+        updatedBy: req.user!.name,
+        timestamp: new Date(),
+      });
+      await requestDoc.save();
+
+      await createNotification({
+        userId: requestDoc.customerId,
+        title: "Pickup Request Rejected",
+        message: `Request ${requestDoc.requestNumber} was rejected: ${requestDoc.rejectionReason}`,
+        type: "REQUEST_REJECTED",
+        link: `/dashboard/requests/${requestDoc._id}`,
+      });
+
+      res.json({ success: true, data: requestDoc });
+    } catch (error) {
+      console.error("Reject request error:", error);
+      res.status(500).json({ success: false, message: "Failed to reject request" });
+    }
+  }
+);
 
 export default router;
