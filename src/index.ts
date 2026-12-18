@@ -7,6 +7,7 @@ import { connectDB } from "./config/db";
 import publicRoutes from "./routes/public.routes";
 import uploadRoutes from "./routes/upload.routes";
 import notificationRoutes from "./routes/notification.routes";
+import adminRoutes from "./routes/admin.routes";
 
 dotenv.config();
 
@@ -35,6 +36,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
 app.use("/api/public", publicRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/admin", adminRoutes);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
