@@ -5,6 +5,8 @@ import morgan from "morgan";
 import dotenv from "dotenv";
 import { connectDB } from "./config/db";
 import publicRoutes from "./routes/public.routes";
+import uploadRoutes from "./routes/upload.routes";
+import notificationRoutes from "./routes/notification.routes";
 
 dotenv.config();
 
@@ -31,6 +33,8 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 app.use("/api/public", publicRoutes);
+app.use("/api/upload", uploadRoutes);
+app.use("/api/notifications", notificationRoutes);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
