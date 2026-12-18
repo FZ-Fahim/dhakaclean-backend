@@ -10,6 +10,7 @@ import notificationRoutes from "./routes/notification.routes";
 import adminRoutes from "./routes/admin.routes";
 import customerRoutes from "./routes/customer.routes";
 import operatorRoutes from "./routes/operator.routes";
+import paymentRoutes from "./routes/payment.routes";
 
 dotenv.config();
 
@@ -41,6 +42,7 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/customer", customerRoutes);
 app.use("/api/operator", operatorRoutes);
+app.use("/api/payments", paymentRoutes);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
