@@ -11,6 +11,7 @@ import adminRoutes from "./routes/admin.routes";
 import customerRoutes from "./routes/customer.routes";
 import operatorRoutes from "./routes/operator.routes";
 import paymentRoutes from "./routes/payment.routes";
+import aiRoutes from "./routes/ai.routes";
 
 dotenv.config();
 
@@ -43,6 +44,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/customer", customerRoutes);
 app.use("/api/operator", operatorRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/ai", aiRoutes);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
