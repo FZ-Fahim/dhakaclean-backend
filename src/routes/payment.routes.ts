@@ -75,7 +75,9 @@ router.post(
       }
 
       const tranId = `DHKPAY-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const backendUrl = process.env.BACKEND_URL || "http://localhost:5000";
+      const backendUrl = (
+        process.env.BACKEND_URL || "http://localhost:5000"
+      ).replace(/\/+$/, "");
 
       await PaymentTransaction.create({
         requestId: collectionReq._id,
@@ -157,7 +159,9 @@ async function verifyWithSSLCommerz(valId: string) {
 
 // POST /api/payments/ssl/success - server-side verification
 router.post("/ssl/success", async (req: Request, res: Response): Promise<void> => {
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  const frontendUrl = (
+    process.env.FRONTEND_URL || "http://localhost:3000"
+  ).replace(/\/+$/, "");
   try {
     const { tran_id, val_id, card_type, bank_tran_id } = req.body;
     if (!tran_id || !val_id) {
@@ -251,7 +255,9 @@ router.post("/ssl/success", async (req: Request, res: Response): Promise<void> =
 
 // POST /api/payments/ssl/fail
 router.post("/ssl/fail", async (req: Request, res: Response) => {
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  const frontendUrl = (
+    process.env.FRONTEND_URL || "http://localhost:3000"
+  ).replace(/\/+$/, "");
   const { tran_id } = req.body;
   let requestId = "";
   if (tran_id) {
@@ -277,7 +283,9 @@ router.post("/ssl/fail", async (req: Request, res: Response) => {
 
 // POST /api/payments/ssl/cancel
 router.post("/ssl/cancel", async (req: Request, res: Response) => {
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  const frontendUrl = (
+    process.env.FRONTEND_URL || "http://localhost:3000"
+  ).replace(/\/+$/, "");
   const { tran_id } = req.body;
   let requestId = "";
   if (tran_id) {
