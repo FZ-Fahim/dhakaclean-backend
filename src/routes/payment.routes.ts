@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import https from "https";
 import axios from "axios";
 import { authenticate, requireRole } from "../middleware/auth";
 import { CollectionRequest } from "../models/CollectionRequest";
@@ -6,6 +7,7 @@ import { PaymentTransaction } from "../models/PaymentTransaction";
 import { createNotification } from "../utils/notify";
 
 const router = Router();
+const ipv4Agent = new https.Agent({ family: 4 });
 
 function getSSLBaseUrl() {
   return process.env.SSLCOMMERZ_IS_LIVE === "true"
@@ -79,20 +81,6 @@ router.post(
         process.env.BACKEND_URL || "http://localhost:5000"
       ).replace(/\/+$/, "");
 
-      await PaymentTransaction.create({
-        requestId: collectionReq._id,
-        requestNumber: collectionReq.requestNumber,
-        customerId: req.user!.id,
-        transactionId: tranId,
-        amount: collectionReq.finalFee,
-        currency: "BDT",
-        paymentMethod: "SSLCommerz",
-        status: "PENDING",
-      });
-
-      collectionReq.paymentStatus = "PENDING";
-      await collectionReq.save();
-
       const params = new URLSearchParams({
         store_id: storeId,
         store_passwd: storePasswd,
@@ -120,7 +108,8 @@ router.post(
         params.toString(),
         {
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          timeout: 15000,
+          httpsAgent: ipv4Agent,
+          timeout: 25000,
         }
       );
 
@@ -132,6 +121,20 @@ router.post(
         });
         return;
       }
+
+      await PaymentTransaction.create({
+        requestId: collectionReq._id,
+        requestNumber: collectionReq.requestNumber,
+        customerId: req.user!.id,
+        transactionId: tranId,
+        amount: collectionReq.finalFee,
+        currency: "BDT",
+        paymentMethod: "SSLCommerz",
+        status: "PENDING",
+      });
+
+      collectionReq.paymentStatus = "PENDING";
+      await collectionReq.save();
 
       res.json({
         success: true,
@@ -167,7 +170,10 @@ async function verifyWithSSLCommerz(valId: string) {
     storePasswd
   )}&format=json`;
 
-  const response = await axios.get(url);
+  const response = await axios.get(url, {
+    httpsAgent: ipv4Agent,
+    timeout: 20000,
+  });
   return response.data;
 }
 
