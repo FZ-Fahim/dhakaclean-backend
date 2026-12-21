@@ -1,28 +1,16 @@
 import { Router, Request, Response } from "express";
-import https from "https";
-import axios from "axios";
+import Stripe from "stripe";
 import { authenticate, requireRole } from "../middleware/auth";
 import { CollectionRequest } from "../models/CollectionRequest";
 import { PaymentTransaction } from "../models/PaymentTransaction";
 import { createNotification } from "../utils/notify";
 
 const router = Router();
-const ipv4Agent = new https.Agent({ family: 4 });
-const RETRYABLE_NETWORK_CODES = new Set([
-  "ETIMEDOUT",
-  "ECONNRESET",
-  "ECONNABORTED",
-  "EAI_AGAIN",
-]);
 
-function getSSLBaseUrl(): string {
-  const customBase = process.env.SSLCOMMERZ_BASE_URL?.trim();
-  if (customBase) {
-    return customBase.replace(/\/+$/, "");
-  }
-  return process.env.SSLCOMMERZ_IS_LIVE === "true"
-    ? "https://securepay.sslcommerz.com"
-    : "https://sandbox.sslcommerz.com";
+function getStripeClient(): Stripe | null {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) return null;
+  return new Stripe(secretKey);
 }
 
 function getBackendUrl(): string {
@@ -38,23 +26,11 @@ function getBackendUrl(): string {
   return "http://localhost:5000";
 }
 
-async function withGatewayRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      lastError = error;
-      const code = axios.isAxiosError(error) ? error.code : undefined;
-      if (attempt === maxAttempts || !code || !RETRYABLE_NETWORK_CODES.has(code)) {
-        throw error;
-      }
-    }
-  }
-  throw lastError;
+function getFrontendUrl(): string {
+  return (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
 }
 
-// POST /api/payments/init - create SSLCommerz session
+// POST /api/payments/init - create Stripe Checkout session
 router.post(
   "/init",
   authenticate,
@@ -105,12 +81,11 @@ router.post(
         return;
       }
 
-      const storeId = process.env.SSLCOMMERZ_STORE_ID;
-      const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWORD;
-      if (!storeId || !storePasswd) {
+      const stripe = getStripeClient();
+      if (!stripe) {
         res.status(500).json({
           success: false,
-          message: "SSLCommerz credentials are not configured on the server.",
+          message: "Stripe credentials are not configured on the server.",
         });
         return;
       }
@@ -118,45 +93,40 @@ router.post(
       const tranId = `DHKPAY-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const backendUrl = getBackendUrl();
 
-      const params = new URLSearchParams({
-        store_id: storeId,
-        store_passwd: storePasswd,
-        total_amount: String(collectionReq.finalFee),
-        currency: "BDT",
-        tran_id: tranId,
-        success_url: `${backendUrl}/api/payments/ssl/success`,
-        fail_url: `${backendUrl}/api/payments/ssl/fail`,
-        cancel_url: `${backendUrl}/api/payments/ssl/cancel`,
-        ipn_url: `${backendUrl}/api/payments/ssl/ipn`,
-        shipping_method: "NO",
-        product_name: `Waste Collection ${collectionReq.requestNumber}`,
-        product_category: "Waste Management",
-        product_profile: "general",
-        cus_name: collectionReq.customerName,
-        cus_email: collectionReq.customerEmail,
-        cus_add1: collectionReq.pickupAddress,
-        cus_city: collectionReq.areaName || "Dhaka",
-        cus_country: "Bangladesh",
-        cus_phone: collectionReq.customerPhone || "+8801700000000",
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        customer_email: collectionReq.customerEmail,
+        line_items: [
+          {
+            price_data: {
+              currency: "bdt",
+              product_data: {
+                name: `Waste Collection ${collectionReq.requestNumber}`,
+                description: `Pickup at ${collectionReq.pickupAddress}`,
+              },
+              unit_amount: Math.round(collectionReq.finalFee * 100),
+            },
+            quantity: 1,
+          },
+        ],
+        metadata: {
+          tranId,
+          requestId: collectionReq._id.toString(),
+          requestNumber: collectionReq.requestNumber,
+          customerId: req.user!.id,
+        },
+        success_url: `${backendUrl}/api/payments/stripe/success?session_id={CHECKOUT_SESSION_ID}&tran_id=${encodeURIComponent(
+          tranId
+        )}`,
+        cancel_url: `${backendUrl}/api/payments/stripe/cancel?tran_id=${encodeURIComponent(
+          tranId
+        )}`,
       });
 
-      const sslRes = await withGatewayRetry(() =>
-        axios.post(
-          `${getSSLBaseUrl()}/gwprocess/v4/api.php`,
-          params.toString(),
-          {
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            httpsAgent: ipv4Agent,
-            timeout: 12000,
-          }
-        )
-      );
-
-      if (sslRes.data?.status !== "SUCCESS" || !sslRes.data?.GatewayPageURL) {
+      if (!session.url) {
         res.status(502).json({
           success: false,
-          message:
-            sslRes.data?.failedreason || "Failed to initialize SSLCommerz session.",
+          message: "Failed to create Stripe Checkout session URL.",
         });
         return;
       }
@@ -166,9 +136,10 @@ router.post(
         requestNumber: collectionReq.requestNumber,
         customerId: req.user!.id,
         transactionId: tranId,
+        valId: session.id,
         amount: collectionReq.finalFee,
         currency: "BDT",
-        paymentMethod: "SSLCommerz",
+        paymentMethod: "Stripe",
         status: "PENDING",
       });
 
@@ -178,68 +149,35 @@ router.post(
       res.json({
         success: true,
         data: {
-          gatewayUrl: sslRes.data.GatewayPageURL,
+          gatewayUrl: session.url,
           transactionId: tranId,
         },
       });
     } catch (error) {
-      const isTimeout =
-        axios.isAxiosError(error) &&
-        (error.code === "ETIMEDOUT" || error.code === "ECONNABORTED");
-      console.error("SSLCommerz init error:", {
-        region: process.env.VERCEL_REGION || "local",
-        code: axios.isAxiosError(error) ? error.code : undefined,
-        message: error instanceof Error ? error.message : String(error),
-      });
+      console.error("Stripe init error:", error);
       const errMsg =
-        axios.isAxiosError(error)
-          ? error.response?.data?.failedreason ||
-            error.response?.statusText ||
-            error.message
-          : error instanceof Error
-          ? error.message
-          : "Failed to start payment";
-      res.status(isTimeout ? 504 : 500).json({
+        error instanceof Error ? error.message : "Failed to start payment";
+      res.status(500).json({
         success: false,
-        message: isTimeout
-          ? `Payment gateway connection timed out (${errMsg}).`
-          : `Failed to start payment: ${errMsg}`,
+        message: `Failed to start payment: ${errMsg}`,
       });
     }
   }
 );
 
-async function verifyWithSSLCommerz(valId: string) {
-  const storeId = process.env.SSLCOMMERZ_STORE_ID || "";
-  const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWORD || "";
-  const url = `${getSSLBaseUrl()}/validator/api/validationserverAPI.php?val_id=${encodeURIComponent(
-    valId
-  )}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(
-    storePasswd
-  )}&format=json`;
-
-  const response = await withGatewayRetry(() =>
-    axios.get(url, {
-      httpsAgent: ipv4Agent,
-      timeout: 12000,
-    })
-  );
-  return response.data;
-}
-
-// POST /api/payments/ssl/success - server-side verification
-router.post("/ssl/success", async (req: Request, res: Response): Promise<void> => {
-  const frontendUrl = (
-    process.env.FRONTEND_URL || "http://localhost:3000"
-  ).replace(/\/+$/, "");
+// GET /api/payments/stripe/success - server-side verification
+router.get("/stripe/success", async (req: Request, res: Response): Promise<void> => {
+  const frontendUrl = getFrontendUrl();
   try {
-    const { tran_id, val_id, card_type, bank_tran_id } = req.body;
-    if (!tran_id || !val_id) {
+    const sessionId = typeof req.query.session_id === "string" ? req.query.session_id : "";
+    const tranId = typeof req.query.tran_id === "string" ? req.query.tran_id : "";
+
+    if (!sessionId || !tranId) {
       res.redirect(`${frontendUrl}/dashboard/payments/result?status=failed`);
       return;
     }
 
-    const tx = await PaymentTransaction.findOne({ transactionId: tran_id });
+    const tx = await PaymentTransaction.findOne({ transactionId: tranId });
     if (!tx) {
       res.redirect(`${frontendUrl}/dashboard/payments/result?status=failed`);
       return;
@@ -248,20 +186,33 @@ router.post("/ssl/success", async (req: Request, res: Response): Promise<void> =
     // Idempotency: prevent duplicate processing
     if (tx.status === "PAID") {
       res.redirect(
-        `${frontendUrl}/dashboard/payments/result?status=success&tran_id=${tran_id}&requestId=${tx.requestId}`
+        `${frontendUrl}/dashboard/payments/result?status=success&tran_id=${encodeURIComponent(
+          tranId
+        )}&requestId=${tx.requestId}`
       );
       return;
     }
 
-    const valData = await verifyWithSSLCommerz(val_id);
+    const stripe = getStripeClient();
+    if (!stripe) {
+      res.redirect(
+        `${frontendUrl}/dashboard/payments/result?status=failed&tran_id=${encodeURIComponent(
+          tranId
+        )}&requestId=${tx.requestId}`
+      );
+      return;
+    }
+
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const expectedPaisa = Math.round(tx.amount * 100);
     const isValid =
-      (valData.status === "VALID" || valData.status === "VALIDATED") &&
-      valData.tran_id === tran_id &&
-      Math.abs(Number(valData.amount) - tx.amount) < 0.5;
+      session.payment_status === "paid" &&
+      session.metadata?.tranId === tranId &&
+      Math.abs((session.amount_total ?? 0) - expectedPaisa) < 50;
 
     if (!isValid) {
       tx.status = "FAILED";
-      tx.gatewayResponse = valData;
+      tx.gatewayResponse = session as unknown as Record<string, unknown>;
       await tx.save();
 
       await CollectionRequest.findByIdAndUpdate(tx.requestId, {
@@ -269,17 +220,21 @@ router.post("/ssl/success", async (req: Request, res: Response): Promise<void> =
       });
 
       res.redirect(
-        `${frontendUrl}/dashboard/payments/result?status=failed&tran_id=${tran_id}&requestId=${tx.requestId}`
+        `${frontendUrl}/dashboard/payments/result?status=failed&tran_id=${encodeURIComponent(
+          tranId
+        )}&requestId=${tx.requestId}`
       );
       return;
     }
 
-    // Mark transaction PAID
     tx.status = "PAID";
-    tx.valId = val_id;
-    tx.bankTranId = bank_tran_id || valData.bank_tran_id;
-    tx.paymentMethod = card_type || valData.card_type || "SSLCommerz";
-    tx.gatewayResponse = valData;
+    tx.valId = session.id;
+    tx.bankTranId =
+      typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id;
+    tx.paymentMethod = "Stripe";
+    tx.gatewayResponse = session as unknown as Record<string, unknown>;
     tx.verifiedAt = new Date();
     await tx.save();
 
@@ -289,8 +244,8 @@ router.post("/ssl/success", async (req: Request, res: Response): Promise<void> =
       collectionReq.status = "PAID";
       collectionReq.statusHistory.push({
         status: "PAID",
-        note: `Payment verified via SSLCommerz (${tx.transactionId})`,
-        updatedBy: "SSLCommerz",
+        note: `Payment verified via Stripe (${tx.transactionId})`,
+        updatedBy: "Stripe",
         timestamp: new Date(),
       });
       await collectionReq.save();
@@ -315,25 +270,26 @@ router.post("/ssl/success", async (req: Request, res: Response): Promise<void> =
     }
 
     res.redirect(
-      `${frontendUrl}/dashboard/payments/result?status=success&tran_id=${tran_id}&requestId=${tx.requestId}`
+      `${frontendUrl}/dashboard/payments/result?status=success&tran_id=${encodeURIComponent(
+        tranId
+      )}&requestId=${tx.requestId}`
     );
   } catch (error) {
-    console.error("SSLCommerz success verification error:", error);
+    console.error("Stripe success verification error:", error);
     res.redirect(`${frontendUrl}/dashboard/payments/result?status=failed`);
   }
 });
 
-// POST /api/payments/ssl/fail
-router.post("/ssl/fail", async (req: Request, res: Response) => {
-  const frontendUrl = (
-    process.env.FRONTEND_URL || "http://localhost:3000"
-  ).replace(/\/+$/, "");
-  const { tran_id } = req.body;
+// GET /api/payments/stripe/cancel
+router.get("/stripe/cancel", async (req: Request, res: Response): Promise<void> => {
+  const frontendUrl = getFrontendUrl();
+  const tranId = typeof req.query.tran_id === "string" ? req.query.tran_id : "";
   let requestId = "";
-  if (tran_id) {
+
+  if (tranId) {
     const tx = await PaymentTransaction.findOneAndUpdate(
-      { transactionId: tran_id, status: "PENDING" },
-      { $set: { status: "FAILED", gatewayResponse: req.body } },
+      { transactionId: tranId, status: "PENDING" },
+      { $set: { status: "CANCELLED" } },
       { new: true }
     );
     if (tx) {
@@ -344,74 +300,12 @@ router.post("/ssl/fail", async (req: Request, res: Response) => {
       );
     }
   }
+
   res.redirect(
-    `${frontendUrl}/dashboard/payments/result?status=failed&tran_id=${
-      tran_id || ""
-    }&requestId=${requestId}`
+    `${frontendUrl}/dashboard/payments/result?status=cancelled&tran_id=${encodeURIComponent(
+      tranId
+    )}&requestId=${requestId}`
   );
-});
-
-// POST /api/payments/ssl/cancel
-router.post("/ssl/cancel", async (req: Request, res: Response) => {
-  const frontendUrl = (
-    process.env.FRONTEND_URL || "http://localhost:3000"
-  ).replace(/\/+$/, "");
-  const { tran_id } = req.body;
-  let requestId = "";
-  if (tran_id) {
-    const tx = await PaymentTransaction.findOneAndUpdate(
-      { transactionId: tran_id, status: "PENDING" },
-      { $set: { status: "CANCELLED", gatewayResponse: req.body } },
-      { new: true }
-    );
-    if (tx) {
-      requestId = tx.requestId.toString();
-      await CollectionRequest.findOneAndUpdate(
-        { _id: tx.requestId, paymentStatus: { $ne: "PAID" } },
-        { $set: { paymentStatus: "FAILED" } }
-      );
-    }
-  }
-  res.redirect(
-    `${frontendUrl}/dashboard/payments/result?status=cancelled&tran_id=${
-      tran_id || ""
-    }&requestId=${requestId}`
-  );
-});
-
-// POST /api/payments/ssl/ipn
-router.post("/ssl/ipn", async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { tran_id, val_id } = req.body;
-    if (!tran_id || !val_id) {
-      res.status(400).json({ success: false });
-      return;
-    }
-    const tx = await PaymentTransaction.findOne({ transactionId: tran_id });
-    if (!tx || tx.status === "PAID") {
-      res.json({ success: true });
-      return;
-    }
-    const valData = await verifyWithSSLCommerz(val_id);
-    if (
-      (valData.status === "VALID" || valData.status === "VALIDATED") &&
-      Math.abs(Number(valData.amount) - tx.amount) < 0.5
-    ) {
-      tx.status = "PAID";
-      tx.valId = val_id;
-      tx.verifiedAt = new Date();
-      tx.gatewayResponse = valData;
-      await tx.save();
-
-      await CollectionRequest.findByIdAndUpdate(tx.requestId, {
-        $set: { paymentStatus: "PAID", status: "PAID" },
-      });
-    }
-    res.json({ success: true });
-  } catch (error) {
-    console.error("IPN error:", error);
-    res.status(500).json({ success: false });
-  }
 });
 
 export default router;

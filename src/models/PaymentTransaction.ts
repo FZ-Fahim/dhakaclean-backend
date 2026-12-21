@@ -34,7 +34,7 @@ const PaymentTransactionSchema = new Schema<IPaymentTransaction>(
     bankTranId: { type: String },
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: "BDT" },
-    paymentMethod: { type: String, default: "SSLCommerz" },
+    paymentMethod: { type: String, default: "Stripe" },
     status: {
       type: String,
       enum: ["PENDING", "PAID", "FAILED", "CANCELLED"],
