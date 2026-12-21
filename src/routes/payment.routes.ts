@@ -8,11 +8,50 @@ import { createNotification } from "../utils/notify";
 
 const router = Router();
 const ipv4Agent = new https.Agent({ family: 4 });
+const RETRYABLE_NETWORK_CODES = new Set([
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EAI_AGAIN",
+]);
 
-function getSSLBaseUrl() {
+function getSSLBaseUrl(): string {
+  const customBase = process.env.SSLCOMMERZ_BASE_URL?.trim();
+  if (customBase) {
+    return customBase.replace(/\/+$/, "");
+  }
   return process.env.SSLCOMMERZ_IS_LIVE === "true"
     ? "https://securepay.sslcommerz.com"
     : "https://sandbox.sslcommerz.com";
+}
+
+function getBackendUrl(): string {
+  if (process.env.BACKEND_URL) {
+    return process.env.BACKEND_URL.replace(/\/+$/, "");
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`.replace(/\/+$/, "");
+  }
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL}`.replace(/\/+$/, "");
+  }
+  return "http://localhost:5000";
+}
+
+async function withGatewayRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const code = axios.isAxiosError(error) ? error.code : undefined;
+      if (attempt === maxAttempts || !code || !RETRYABLE_NETWORK_CODES.has(code)) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
 }
 
 // POST /api/payments/init - create SSLCommerz session
@@ -77,9 +116,7 @@ router.post(
       }
 
       const tranId = `DHKPAY-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const backendUrl = (
-        process.env.BACKEND_URL || "http://localhost:5000"
-      ).replace(/\/+$/, "");
+      const backendUrl = getBackendUrl();
 
       const params = new URLSearchParams({
         store_id: storeId,
@@ -103,14 +140,16 @@ router.post(
         cus_phone: collectionReq.customerPhone || "+8801700000000",
       });
 
-      const sslRes = await axios.post(
-        `${getSSLBaseUrl()}/gwprocess/v4/api.php`,
-        params.toString(),
-        {
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          httpsAgent: ipv4Agent,
-          timeout: 25000,
-        }
+      const sslRes = await withGatewayRetry(() =>
+        axios.post(
+          `${getSSLBaseUrl()}/gwprocess/v4/api.php`,
+          params.toString(),
+          {
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            httpsAgent: ipv4Agent,
+            timeout: 12000,
+          }
+        )
       );
 
       if (sslRes.data?.status !== "SUCCESS" || !sslRes.data?.GatewayPageURL) {
@@ -144,7 +183,14 @@ router.post(
         },
       });
     } catch (error) {
-      console.error("SSLCommerz init error:", error);
+      const isTimeout =
+        axios.isAxiosError(error) &&
+        (error.code === "ETIMEDOUT" || error.code === "ECONNABORTED");
+      console.error("SSLCommerz init error:", {
+        region: process.env.VERCEL_REGION || "local",
+        code: axios.isAxiosError(error) ? error.code : undefined,
+        message: error instanceof Error ? error.message : String(error),
+      });
       const errMsg =
         axios.isAxiosError(error)
           ? error.response?.data?.failedreason ||
@@ -153,9 +199,11 @@ router.post(
           : error instanceof Error
           ? error.message
           : "Failed to start payment";
-      res.status(500).json({
+      res.status(isTimeout ? 504 : 500).json({
         success: false,
-        message: `Failed to start payment: ${errMsg}`,
+        message: isTimeout
+          ? `Payment gateway connection timed out (${errMsg}).`
+          : `Failed to start payment: ${errMsg}`,
       });
     }
   }
@@ -170,10 +218,12 @@ async function verifyWithSSLCommerz(valId: string) {
     storePasswd
   )}&format=json`;
 
-  const response = await axios.get(url, {
-    httpsAgent: ipv4Agent,
-    timeout: 20000,
-  });
+  const response = await withGatewayRetry(() =>
+    axios.get(url, {
+      httpsAgent: ipv4Agent,
+      timeout: 12000,
+    })
+  );
   return response.data;
 }
 
