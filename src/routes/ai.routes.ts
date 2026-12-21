@@ -36,8 +36,25 @@ router.post("/chat", async (req: Request, res: Response): Promise<void> => {
     }
 
     const ai = new GoogleGenAI({ apiKey });
+
+    // Gemini requires contents to start with a "user" turn and alternate roles
+    const sanitizedHistory: Array<{ role: "user" | "model"; text: string }> = [];
+    for (const item of history.slice(-8)) {
+      if (!item?.text?.trim()) continue;
+      if (sanitizedHistory.length === 0 && item.role !== "user") continue;
+      const prev = sanitizedHistory[sanitizedHistory.length - 1];
+      if (prev && prev.role === item.role) continue;
+      sanitizedHistory.push(item);
+    }
+    if (
+      sanitizedHistory.length > 0 &&
+      sanitizedHistory[sanitizedHistory.length - 1].role === "user"
+    ) {
+      sanitizedHistory.pop();
+    }
+
     const contents = [
-      ...history.slice(-8).map((h) => ({
+      ...sanitizedHistory.map((h) => ({
         role: h.role,
         parts: [{ text: h.text }],
       })),
@@ -45,7 +62,7 @@ router.post("/chat", async (req: Request, res: Response): Promise<void> => {
     ];
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       contents,
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
