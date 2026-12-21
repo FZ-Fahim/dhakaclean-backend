@@ -29,6 +29,24 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan("dev"));
 
+// Ensure MongoDB is connected on serverless cold starts
+app.use(async (_req: Request, _res: Response, next: NextFunction) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/", (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    message: "DhakaClean API is running",
+    timestamp: new Date().toISOString(),
+  });
+});
+
 app.get("/api/health", (_req: Request, res: Response) => {
   res.json({
     success: true,
@@ -55,8 +73,12 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-connectDB().then(() => {
-  app.listen(PORT, () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+if (!process.env.VERCEL) {
+  connectDB().then(() => {
+    app.listen(PORT, () => {
+      console.log(`Server running on http://localhost:${PORT}`);
+    });
   });
-});
+}
+
+export default app;
