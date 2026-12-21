@@ -90,6 +90,11 @@ router.post(
         return;
       }
 
+      const MIN_STRIPE_AMOUNT_BDT = 75;
+      const payableAmount = Math.max(
+        Math.round(collectionReq.finalFee * 100) / 100,
+        MIN_STRIPE_AMOUNT_BDT
+      );
       const tranId = `DHKPAY-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const backendUrl = getBackendUrl();
 
@@ -102,9 +107,12 @@ router.post(
               currency: "bdt",
               product_data: {
                 name: `Waste Collection ${collectionReq.requestNumber}`,
-                description: `Pickup at ${collectionReq.pickupAddress}`,
+                description:
+                  payableAmount > collectionReq.finalFee
+                    ? `Pickup at ${collectionReq.pickupAddress} (minimum ৳${MIN_STRIPE_AMOUNT_BDT} checkout fee applied)`
+                    : `Pickup at ${collectionReq.pickupAddress}`,
               },
-              unit_amount: Math.round(collectionReq.finalFee * 100),
+              unit_amount: Math.round(payableAmount * 100),
             },
             quantity: 1,
           },
@@ -137,7 +145,7 @@ router.post(
         customerId: req.user!.id,
         transactionId: tranId,
         valId: session.id,
-        amount: collectionReq.finalFee,
+        amount: payableAmount,
         currency: "BDT",
         paymentMethod: "Stripe",
         status: "PENDING",
