@@ -118,7 +118,10 @@ router.post(
       const sslRes = await axios.post(
         `${getSSLBaseUrl()}/gwprocess/v4/api.php`,
         params.toString(),
-        { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
+        {
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          timeout: 15000,
+        }
       );
 
       if (sslRes.data?.status !== "SUCCESS" || !sslRes.data?.GatewayPageURL) {
@@ -139,7 +142,18 @@ router.post(
       });
     } catch (error) {
       console.error("SSLCommerz init error:", error);
-      res.status(500).json({ success: false, message: "Failed to start payment" });
+      const errMsg =
+        axios.isAxiosError(error)
+          ? error.response?.data?.failedreason ||
+            error.response?.statusText ||
+            error.message
+          : error instanceof Error
+          ? error.message
+          : "Failed to start payment";
+      res.status(500).json({
+        success: false,
+        message: `Failed to start payment: ${errMsg}`,
+      });
     }
   }
 );
