@@ -249,17 +249,10 @@ router.patch(
         finalFee += actualWeight * doc.items[i].unitPrice;
       }
 
-      const MIN_COLLECTION_FEE_BDT = 75;
-      const roundedFee = Math.round(finalFee * 100) / 100;
-      doc.finalFee = Math.max(roundedFee, MIN_COLLECTION_FEE_BDT);
+      doc.finalFee = Math.round(finalFee * 100) / 100;
       doc.collectionDate = new Date();
       if (collectionProofImage) doc.collectionProofImage = collectionProofImage;
       if (collectionNotes) doc.collectionNotes = collectionNotes;
-
-      const feeNote =
-        roundedFee < MIN_COLLECTION_FEE_BDT
-          ? `Final collection fee calculated: ৳${doc.finalFee} (minimum ৳${MIN_COLLECTION_FEE_BDT} pickup fee applied)`
-          : `Final collection fee calculated: ৳${doc.finalFee}`;
 
       doc.statusHistory.push(
         {
@@ -270,7 +263,7 @@ router.patch(
         },
         {
           status: "AWAITING_PAYMENT",
-          note: feeNote,
+          note: `Final collection fee calculated: ৳${doc.finalFee}`,
           updatedBy: "System",
           timestamp: new Date(),
         }

@@ -150,6 +150,16 @@ router.post("/requests", async (req: Request, res: Response): Promise<void> => {
       });
     }
 
+    const roundedEstimatedFee = Math.round(estimatedFee * 100) / 100;
+    if (roundedEstimatedFee <= 75) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Order total must be above ৳75. Please add more waste categories or increase estimated weight.",
+      });
+      return;
+    }
+
     const db = mongoose.connection.db!;
     const userDoc = await db
       .collection("user")
@@ -173,7 +183,7 @@ router.post("/requests", async (req: Request, res: Response): Promise<void> => {
       preferredDate: new Date(preferredDate),
       preferredTimeSlot,
       instructions: instructions || "",
-      estimatedFee: Math.round(estimatedFee * 100) / 100,
+      estimatedFee: roundedEstimatedFee,
       finalFee: 0,
       status: "REQUESTED",
       paymentStatus: "UNPAID",
